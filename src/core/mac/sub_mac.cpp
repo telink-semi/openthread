@@ -43,6 +43,17 @@
 
 #include "openthread_ram_code.h"
 
+extern "C"
+{
+    /* Explicit "radio is occupied" flag for the Zigbee MAC: only states that
+     * really use the RF are reported busy (instead of comparing enum values). */
+    volatile unsigned char subMacRadioBusy=0;
+    /* Coexistence diagnostics: number of entries into / exits from kStateTransmit.
+     * (otTxEnterCnt - otTxLeaveCnt) keeps growing if a TX completion is lost. */
+    volatile unsigned int otTxEnterCnt=0;
+    volatile unsigned int otTxLeaveCnt=0;
+}
+
 namespace ot {
 namespace Mac {
 
@@ -462,12 +473,23 @@ exit:
     return;
 }
 
+#if defined(CONFIG_ZIGBEE_ENABLE)
+extern "C" char mac_zb_idle_flag(void);
+#endif
 OT_SED_RAM
 void SubMac::StartTimerForBackoff(uint8_t aBackoffExponent)
 {
     uint32_t backoff;
 
     backoff = Random::NonCrypto::GetUint32InRange(0, static_cast<uint32_t>(1UL << aBackoffExponent));
+
+#if defined(CONFIG_ZIGBEE_ENABLE)
+    if (!mac_zb_idle_flag())
+    {
+        backoff += 1;
+    }
+#endif
+
     backoff *= (kUnitBackoffPeriod * Radio::kSymbolTime);
 
     if (mRxOnWhenIdle)
@@ -789,7 +811,16 @@ void SubMac::HandleTimer(void)
         break;
 #endif
     case kStateCsmaBackoff:
+    #if defined(CONFIG_ZIGBEE_ENABLE)
+        if (!mac_zb_idle_flag()) {
+            mCsmaBackoffs++;
+            StartCsmaBackoff();
+        } else {
+            BeginTransmit();
+        }
+    #else
         BeginTransmit();
+    #endif
         break;
 
     case kStateTransmit:
@@ -932,8 +963,40 @@ void SubMac::SetState(State aState)
 {
     if (mState != aState)
     {
+        State prev = mState;
+
         LogDebg("RadioState: %s -> %s", StateToString(mState), StateToString(aState));
         mState = aState;
+
+        /* Coexistence diagnostics: show every enter/leave of kStateTransmit.
+         * A "TX ->" without a matching "TX -> ..." means the TX completion
+         * (otPlatRadioTxDone) never reached SubMac and subMacRadioBusy stayed 4. */
+        if (aState == kStateTransmit)
+        {
+            otTxEnterCnt++;
+        }
+        else if (prev == kStateTransmit)
+        {
+            otTxLeaveCnt++;
+        }
+
+        switch (aState)
+        {
+        case kStateTransmit:
+        case kStateEnergyScan:
+#if OPENTHREAD_CONFIG_MAC_ADD_DELAY_ON_NO_ACK_ERROR_BEFORE_RETRY
+        case kStateDelayBeforeRetx:
+#endif
+#if !OPENTHREAD_MTD && OPENTHREAD_CONFIG_MAC_CSL_TRANSMITTER_ENABLE
+        case kStateCslTransmit:
+#endif
+            subMacRadioBusy = aState;
+            break;
+
+        default:
+            subMacRadioBusy = 0;
+            break;
+        }
     }
 }
 
