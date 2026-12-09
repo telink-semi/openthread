@@ -48,10 +48,6 @@ extern "C"
     /* Explicit "radio is occupied" flag for the Zigbee MAC: only states that
      * really use the RF are reported busy (instead of comparing enum values). */
     volatile unsigned char subMacRadioBusy=0;
-    /* Coexistence diagnostics: number of entries into / exits from kStateTransmit.
-     * (otTxEnterCnt - otTxLeaveCnt) keeps growing if a TX completion is lost. */
-    volatile unsigned int otTxEnterCnt=0;
-    volatile unsigned int otTxLeaveCnt=0;
 }
 
 namespace ot {
@@ -963,22 +959,8 @@ void SubMac::SetState(State aState)
 {
     if (mState != aState)
     {
-        State prev = mState;
-
         LogDebg("RadioState: %s -> %s", StateToString(mState), StateToString(aState));
         mState = aState;
-
-        /* Coexistence diagnostics: show every enter/leave of kStateTransmit.
-         * A "TX ->" without a matching "TX -> ..." means the TX completion
-         * (otPlatRadioTxDone) never reached SubMac and subMacRadioBusy stayed 4. */
-        if (aState == kStateTransmit)
-        {
-            otTxEnterCnt++;
-        }
-        else if (prev == kStateTransmit)
-        {
-            otTxLeaveCnt++;
-        }
 
         switch (aState)
         {
